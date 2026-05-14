@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <title>Charpy Simulator ULTRA - High Volume & Safety</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; background: #f0f2f5; margin: 0; padding: 20px; }
+        .container { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 25px rgba(0,0,0,0.2); width: 1200px; margin: auto; position: relative; }
+        
+        header { border-bottom: 4px solid #000; margin-bottom: 25px; padding-bottom: 10px; text-align: center; }
+        header h1 { margin: 0; font-size: 1.8rem; text-transform: uppercase; }
+        header p { margin: 5px 0; color: #d32f2f; font-weight: 800; }
+
+        /* OVERLAY PERICOLO */
+        #safetyOverlay {
+            display: none;
+            position: absolute;
+            top: 50%; left: 40%; transform: translate(-50%, -50%);
+            color: #ff0000; font-size: 7rem; font-weight: 900; z-index: 9999;
+            text-shadow: 0 0 30px rgba(255,0,0,0.8);
+            animation: blink 0.2s infinite; pointer-events: none;
+        }
+        @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 1; } }
+
+        .layout { display: flex; gap: 30px; }
+        .canvas-area { flex: 1; border: 2px solid #333; position: relative; background: #fff; }
+        canvas { display: block; margin: auto; }
+
+        .sidebar { width: 360px; background: #fcfcfc; padding: 20px; border: 1px solid #ddd; border-radius: 8px; }
+        .section-title { font-size: 0.85rem; font-weight: bold; margin-bottom: 15px; border-bottom: 2px solid #000; padding-bottom: 5px; text-transform: uppercase; }
+        
+        .field { margin-bottom: 12px; }
+        label { display: block; font-size: 0.75rem; font-weight: bold; color: #555; margin-bottom: 4px; }
+        input { width: 100%; padding: 8px; border: 1px solid #bbb; border-radius: 4px; font-size: 1rem; }
+        
+        .camera-box { margin-top: 15px; padding: 10px; background: #eee; border-radius: 4px; font-size: 0.7rem; }
+        
+        .btn-group { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; }
+        button { padding: 16px; border: none; border-radius: 6px; cursor: pointer; font-weight: 900; text-transform: uppercase; transition: 0.1s; }
+        .btn-sim { background: #d32f2f; color: #fff; font-size: 1.2rem; border: 3px solid #000; }
+        .btn-stop { background: #444; color: #fff; }
+        .btn-save { background: #000; color: #fff; }
+        button:hover { filter: contrast(1.5); transform: scale(1.02); }
+
+        .results { margin-top: 20px; padding: 15px; background: #fff; border: 2px solid #000; font-family: 'Courier New', monospace; font-weight: bold; }
+        .red-text { color: #d32f2f; }
+    </style>
+</head>
+<body>
+
+<div id="safetyOverlay">PERICOLO</div>
+
+<div class="container">
+    <header>
+        <h1>SIMULAZIONE PROVA CON PENDOLO CHARPY</h1>
+        <h2>Prof. Giuseppe Salerno </h2>
+        <h3>Istituto Palmieri Rampone Polo</h3>
+        <p>AVVISO: EMISSIONE ACUSTICA ELEVATA IN FASE DI TEST</p>
+    </header>
+
+    <div class="layout">
+        <div class="canvas-area">
+            <canvas id="charpyCanvas" width="800" height="600"></canvas>
+            
+            <div class="camera-box">
+                <strong>REGOLAZIONE VISTA REPORT:</strong>
+                <div style="display:flex; gap:15px; margin-top:8px">
+                    Zoom: <input type="range" id="zoom" min="0.3" max="1.5" step="0.01" value="0.75">
+                    X: <input type="range" id="offX" min="-400" max="400" value="0">
+                    Y: <input type="range" id="offY" min="-400" max="400" value="-50">
+                </div>
+            </div>
+        </div>
+
+        <div class="sidebar">
+            <div class="section-title">Parametri di Prova</div>
+            <div class="field">
+                <label>Massa Mazza (kg)</label>
+                <input type="number" id="mass" value="20.00" step="0.01">
+            </div>
+            <div class="field">
+                <label>Lunghezza Pendolo (m)</label>
+                <input type="number" id="length" value="0.800" step="0.001">
+            </div>
+            <div class="field">
+                <label>Angolo Iniziale α (°)</label>
+                <input type="number" id="alpha" value="145">
+            </div>
+            <div class="field">
+                <label>Energia Assorbita KV (J)</label>
+                <input type="number" id="energy" value="50.0" step="0.1">
+            </div>
+
+            <div class="btn-group">
+                <button class="btn-sim" onclick="startSafetySequence()">▶ AVVIA PROVA (MAX VOL)</button>
+                <button class="btn-stop" onclick="emergencyStop()">■ STOP EMERGENZA</button>
+                <button class="btn-save" onclick="saveImage()">ESPORTA REPORT</button>
+            </div>
+
+            <div id="results" class="results">SISTEMA PRONTO</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('charpyCanvas');
+    const ctx = canvas.getContext('2d');
+    const overlay = document.getElementById('safetyOverlay');
+
+    let isSimulating = false;
+    let currentAngle = 0;
+    let angleVel = 0;
+    let phase = 'idle'; 
+    let particles = [];
+    let audioCtx = null;
+
+    function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+    }
+
+    // VOCE FEMMINILE A TUTTO VOLUME
+    function speakDanger() {
+        const synth = window.speechSynthesis;
+        const utterance = new SpeechSynthesisUtterance("Pericolo");
+        utterance.lang = 'it-IT';
+        utterance.volume = 1.0; // Max volume
+        utterance.rate = 0.8;
+        utterance.pitch = 1.2;
+
+        const voices = synth.getVoices();
+        // Cerca una voce femminile
+        const femaleVoice = voices.find(v => v.name.toLowerCase().includes('female') || v.name.toLowerCase().includes('elsa') || v.name.toLowerCase().includes('alice') || v.name.toLowerCase().includes('donne'));
+        if (femaleVoice) utterance.voice = femaleVoice;
+
+        synth.speak(utterance);
+    }
+
+    // URTO VIOLENTISSIMO
+    function playUltraImpact() {
+        const duration = 0.5;
+        const osc = audioCtx.createOscillator();
+        const noise = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+
+        osc.type = 'square'; // Onda quadra per massima aggressività
+        osc.frequency.setValueAtTime(40, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + duration);
+
+        noise.type = 'sawtooth';
+        noise.frequency.setValueAtTime(100, audioCtx.currentTime);
+
+        gain.gain.setValueAtTime(3.0, audioCtx.currentTime); // Saturazione per effetto "forte"
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+
+        osc.connect(gain);
+        noise.connect(gain);
+        gain.connect(audioCtx.destination);
+
+        osc.start();
+        noise.start();
+        osc.stop(audioCtx.currentTime + duration);
+        noise.stop(audioCtx.currentTime + duration);
+    }
+
+    // STRIDIO MECCANICO
+    function playScreech(velocity) {
+        if (Math.abs(velocity) < 0.2) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(2500 + Math.random() * 500, audioCtx.currentTime);
+        
+        gain.gain.setValueAtTime(Math.min(0.08, Math.abs(velocity) * 0.03), audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+        
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    function startSafetySequence() {
+        if (isSimulating) return;
+        initAudio();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        
+        overlay.style.display = 'block';
+        let count = 0;
+        const timer = setInterval(() => {
+            speakDanger();
+            count++;
+            if (count >= 3) {
+                clearInterval(timer);
+                setTimeout(() => {
+                    overlay.style.display = 'none';
+                    runSimulation();
+                }, 1000);
+            }
+        }, 1200);
+    }
+
+    function emergencyStop() {
+        isSimulating = false;
+        phase = 'idle';
+        particles = [];
+        updateView(true);
+    }
+
+    function runSimulation() {
+        const alpha = parseFloat(document.getElementById('alpha').value);
+        currentAngle = alpha * Math.PI / 180;
+        angleVel = 0;
+        phase = 'falling';
+        isSimulating = true;
+        particles = [];
+        animate();
+    }
+
+    function createCrashVisual(x, y) {
+        for(let i=0; i<20; i++) {
+            particles.push({
+                x: x, y: y,
+                vx: (Math.random() - 0.5) * 15,
+                vy: (Math.random() - 1.2) * 15,
+                life: 1.0
+            });
+        }
+    }
+
+    function animate() {
+        if (!isSimulating) return;
+        const m = parseFloat(document.getElementById('mass').value);
+        const L = parseFloat(document.getElementById('length').value);
+        const KV = parseFloat(document.getElementById('energy').value);
+        const alpha = parseFloat(document.getElementById('alpha').value);
+        const g = 9.81;
+        const dt = 0.016;
+
+        let acc = -(g / L) * Math.sin(currentAngle);
+        angleVel += acc * dt;
+        currentAngle += angleVel * dt;
+
+        // Esegue stridio
+        if (Math.random() > 0.85) playScreech(angleVel);
+
+        // IMPATTO
+        if (phase === 'falling' && currentAngle <= 0) {
+            playUltraImpact();
+            const px = (canvas.width / 2) + parseFloat(document.getElementById('offX').value);
+            const py = 150 + parseFloat(document.getElementById('offY').value);
+            createCrashVisual(px, py + L * (450 * parseFloat(document.getElementById('zoom').value)));
+            
+            const E0 = m * g * L * (1 - Math.cos(alpha * Math.PI / 180));
+            const E1 = Math.max(0, E0 - KV);
+            angleVel = -Math.sqrt((2 * E1) / (m * L * L));
+            phase = 'oscillating';
+        }
+
+        if (phase === 'oscillating') {
+            angleVel *= 0.994; // Decadimento oscillazione
+            if (Math.abs(angleVel) < 0.005 && Math.abs(currentAngle) < 0.01) {
+                isSimulating = false;
+                updateView(true);
+                return;
+            }
+        }
+
+        updateView(false);
+        requestAnimationFrame(animate);
+    }
+
+    function updateView(showReport) {
+        const zoom = parseFloat(document.getElementById('zoom').value);
+        const L = parseFloat(document.getElementById('length').value);
+        const alpha = parseFloat(document.getElementById('alpha').value);
+        const KV = parseFloat(document.getElementById('energy').value);
+        const m = parseFloat(document.getElementById('mass').value);
+        const g = 9.81;
+
+        const h0 = L * (1 - Math.cos(alpha * Math.PI / 180));
+        const E0 = m * g * h0;
+        const E1 = Math.max(0, E0 - KV);
+        let b = 0, h1 = 0;
+        if (E1 > 0) {
+            b = Math.acos(1 - (E1 / (m * g * L))) * 180 / Math.PI;
+            h1 = E1 / (m * g);
+        }
+
+        document.getElementById('results').innerHTML = `
+            REPORT TECNICO:<br>
+            -------------------<br>
+            Energia Potenziale: ${E0.toFixed(2)} J<br>
+            <span class="red-text">h₀ Quota Iniziale: ${h0.toFixed(3)} m</span><br>
+            <span class="red-text">h₁ Quota Risalita: ${h1.toFixed(3)} m</span><br>
+            Angolo β: ${b.toFixed(2)}°
+        `;
+
+        draw(alpha, b, h0, h1, L, showReport);
+    }
+
+    function draw(alpha, beta, h0, h1, L, showReport) {
+        const zoom = parseFloat(document.getElementById('zoom').value);
+        const px = (canvas.width / 2) + parseFloat(document.getElementById('offX').value);
+        const py = 150 + parseFloat(document.getElementById('offY').value);
+        const scale = 450 * zoom;
+
+        ctx.fillStyle = "white";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Particelle urto
+        particles.forEach((p, i) => {
+            p.x += p.vx; p.y += p.vy; p.life -= 0.02;
+            ctx.fillStyle = `rgba(255, 60, 0, ${p.life})`;
+            ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, 7); ctx.fill();
+            if(p.life <= 0) particles.splice(i, 1);
+        });
+
+        if (showReport && !isSimulating) {
+            renderPendulum(px, py, (alpha * Math.PI / 180), L * scale, "INIZIO");
+            renderPendulum(px, py, 0, L * scale, "URTO");
+            renderPendulum(px, py, -(beta * Math.PI / 180), L * scale, "FINE");
+            drawQuota(px, py, (alpha * Math.PI / 180), L * scale, h0, "h0", true);
+            drawQuota(px, py, -(beta * Math.PI / 180), L * scale, h1, "h1", false);
+        } else {
+            renderPendulum(px, py, currentAngle, L * scale, "");
+        }
+
+        ctx.fillStyle = "#000";
+        ctx.beginPath(); ctx.arc(px, py, 6, 0, Math.PI*2); ctx.fill();
+    }
+
+    function renderPendulum(px, py, rad, len, label) {
+        const x = px + Math.sin(rad) * len;
+        const y = py + Math.cos(rad) * len;
+        ctx.strokeStyle = "#000";
+        ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(x, y); ctx.stroke();
+        ctx.fillStyle = "#000";
+        ctx.beginPath(); ctx.arc(x, y, 26, 0, Math.PI*2); ctx.fill();
+        if(label) {
+            ctx.fillStyle = "#000"; ctx.font = "bold 13px Arial";
+            ctx.fillText(label, x - 15, y + 45);
+        }
+    }
+
+    function drawQuota(px, py, rad, len, hVal, label, isRight) {
+        const x = px + Math.sin(rad) * len;
+        const y = py + Math.cos(rad) * len;
+        const groundY = py + len;
+        const arrowX = px + (isRight ? 80 : -120);
+
+        ctx.strokeStyle = "#d32f2f";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(arrowX, y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(arrowX, groundY); ctx.lineTo(arrowX, y); ctx.stroke();
+        ctx.fillStyle = "#d32f2f";
+        ctx.font = "bold 14px Arial";
+        ctx.fillText(`${label}=${hVal.toFixed(3)}m`, arrowX + 5, y + (groundY - y)/2);
+    }
+
+    function saveImage() {
+        const link = document.createElement('a');
+        link.download = `Report_Charpy_ULTRA.png`;
+        link.href = canvas.toDataURL("image/png");
+        link.click();
+    }
+
+    document.querySelectorAll('input[type=range]').forEach(el => el.oninput = () => updateView(true));
+    updateView(true);
+</script>
+
+</body>
+</html>
